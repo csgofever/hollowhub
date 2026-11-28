@@ -8,7 +8,7 @@ local Theme = {
         Stroke = Color3.fromRGB(40, 43, 49), Text = Color3.fromRGB(240, 241, 243),
         Muted = Color3.fromRGB(133, 138, 148), Dim = Color3.fromRGB(88, 93, 103),
         Accent = Color3.fromRGB(225, 230, 238), Contrast = Color3.fromRGB(14, 15, 18),
-        BrandAccent = Color3.fromRGB(93, 174, 255),
+        BrandAccent = Color3.fromRGB(205, 210, 218),
         ToggleOn = Color3.fromRGB(73, 86, 105), ToggleBorder = Color3.fromRGB(112, 127, 149),
         ToggleKnob = Color3.fromRGB(225, 230, 238), SliderFill = Color3.fromRGB(175, 190, 212),
         Button = Color3.fromRGB(28, 32, 40), ButtonHover = Color3.fromRGB(38, 44, 54),
@@ -35,7 +35,7 @@ local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local C, L = Theme.Colors, Theme.Layout
-local Library = { Theme = Theme }
+local Library = { Theme = Theme, Version = 2 }
 Library.Name = "Hollow Hub"
 Library.HubName = "Hollow Hub"
 local SubplaceCache = {}
@@ -178,7 +178,7 @@ local function brandMark(parent, position, size, logoText)
     return mark
 end
 local function scope(window)
-    local owner = { _connections = {}, _tweens = {}, Window = window, _dead = false }
+    local owner = { _connections = {}, _tweens = {}, _tasks = {}, Window = window, _dead = false }
     window._scopes[owner] = true
     return owner
 end
@@ -217,6 +217,8 @@ local function dispose(owner)
     local tweens={}
     for _,properties in pairs(owner._tweens) do for _,tween in pairs(properties) do tweens[tween]=true end end
     for tween in pairs(tweens) do tween:Cancel() end
+    for thread in pairs(owner._tasks or {}) do pcall(task.cancel,thread) end
+    if owner._tasks then table.clear(owner._tasks) end
     table.clear(owner._connections); table.clear(owner._tweens)
     if owner.Window then owner.Window._scopes[owner]=nil end
 end
@@ -248,7 +250,7 @@ function Library:CreateWindow(options)
     assert(options.Subplace==nil or type(options.Subplace)=="string","Subplace must be a string")
     local player=Players.LocalPlayer
     assert(player,"HBUI must run on the client")
-    local self=setmetatable({ _connections={},_tweens={},_scopes={},_dead=false,
+    local self=setmetatable({ _connections={},_tweens={},_scopes={},_tasks={},_toasts={},_dead=false,
         Tabs={},Flags={},Controls={},Options={},Toggles={},_order=0,IsOpen=true,Minimized=false,_query="",_transition=0,
         HubName=Library.HubName, Subplace=options.Subplace or SubplaceCache[game.PlaceId] or "Loading...",
         ToggleKey=options.ToggleKey or Theme.ToggleKey },Window)
@@ -334,10 +336,20 @@ function Library:CreateWindow(options)
         Size=UDim2.new(1,0,0,60),TextXAlignment=Enum.TextXAlignment.Center,ZIndex=3})
     self.DrawerClose=button(self.Main,"CloseNavigation",{Size=UDim2.fromScale(1,1),BackgroundColor3=C.Window,BackgroundTransparency=.3,Visible=false,ZIndex=8})
     self.Sidebar.ZIndex=10
-    self.Restore=button(self.Safe,"Restore",{Text=options.LogoText or "HB",TextColor3=C.Accent,TextSize=Theme.Text.Title,FontFace=Theme.Fonts.Bold,
-        Position=UDim2.fromOffset(12,12),Size=UDim2.fromOffset(52,44),Visible=false})
+    self.Restore=button(self.Safe,"Restore",{Text="",Position=UDim2.fromOffset(12,12),Size=UDim2.fromOffset(58,48),Visible=false,ZIndex=30})
+    self.BadgeMark=brandMark(self.Restore,UDim2.fromOffset(9,6),UDim2.fromOffset(38,34),options.LogoText)
     round(self.Restore); stroke(self.Restore); hover(self,self.Restore)
-    connect(self,self.Restore.Activated,function() self:Open() end)
+    connect(self,self.Restore.Activated,function()
+        if os.clock()<(self._suppressBadgeClick or 0) then return end
+        self:Open()
+    end)
+    connect(self,self.Restore.InputBegan,function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            self._badgeDrag={input=input,start=Vector2.new(input.Position.X,input.Position.Y),position=self.Restore.Position}
+        end
+    end)
+    self.ToastHost=frame(self.Safe,"Notifications",{AnchorPoint=Vector2.new(1,0),Position=UDim2.new(1,-12,0,12),Size=UDim2.fromOffset(286,0),AutomaticSize=Enum.AutomaticSize.Y,ZIndex=50})
+    list(self.ToastHost,8)
     connect(self,self.MinimizeButton.Activated,function() self:SetMinimized(not self.Minimized) end)
     connect(self,self.Menu.Activated,function() self:_drawer(not self.Sidebar.Visible) end)
     connect(self,self.DrawerClose.Activated,function() self:_drawer(false) end)
@@ -359,6 +371,17 @@ function Library:CreateWindow(options)
         end
     end)
     connect(self,UIS.InputChanged,function(input)
+        local badge=self._badgeDrag
+        if badge and (input.UserInputType==Enum.UserInputType.MouseMovement or input==badge.input) then
+            local delta=Vector2.new(input.Position.X,input.Position.Y)-badge.start
+            if delta.Magnitude>4 then
+                badge.moved=true
+                self._suppressBadgeClick=os.clock()+.25
+                local area=self.Safe.AbsoluteSize
+                self:SetBadgePosition(UDim2.fromOffset(badge.position.X.Scale*area.X+badge.position.X.Offset+delta.X,
+                    badge.position.Y.Scale*area.Y+badge.position.Y.Offset+delta.Y),true)
+            end
+        end
         local drag=self._drag
         if drag and (input.UserInputType==Enum.UserInputType.MouseMovement or input==drag.input) then
             local delta=Vector2.new(input.Position.X,input.Position.Y)-drag.start
@@ -367,9 +390,14 @@ function Library:CreateWindow(options)
             local y=drag.position.Y.Scale*area.Y+drag.position.Y.Offset+delta.Y
             self.Root.Position=UDim2.fromOffset(math.clamp(x,4,math.max(4,area.X-size.X-4)),
                 math.clamp(y,4,math.max(4,area.Y-size.Y-4)))
+            self._badgePosition=self.Root.Position;self._badgeDetached=false
         end
     end)
     connect(self,UIS.InputEnded,function(input)
+        if self._badgeDrag and (input==self._badgeDrag.input or input.UserInputType==Enum.UserInputType.MouseButton1) then
+            if self._badgeDrag.moved then self._suppressBadgeClick=os.clock()+.25 end
+            self._badgeDrag=nil
+        end
         if self._drag and (input==self._drag.input or input.UserInputType==Enum.UserInputType.MouseButton1) then self._drag=nil end
         if self._sliderDrag and (input==self._sliderDrag.input or input.UserInputType==Enum.UserInputType.MouseButton1) then self._sliderDrag=nil end
     end)
@@ -386,7 +414,7 @@ function Library:CreateWindow(options)
             return
         end
         if UIS:GetFocusedTextBox() then return end
-        if input.KeyCode==self.ToggleKey then self:SetOpen(not self.IsOpen); return end
+        if input.KeyCode==self.ToggleKey then if self.Minimized then self:Open() else self:SetOpen(not self.IsOpen) end; return end
         if input.KeyCode==Enum.KeyCode.ButtonB and self.IsOpen then
             if self._dropdown then self._dropdown:Close() elseif self.Compact and self.Sidebar.Visible then self:_drawer(false) else self:Close() end
             return
@@ -481,6 +509,7 @@ function Window:SetOpen(value)
             end
         end)
     else
+        self:_positionBadge()
         local selected=GuiService.SelectedObject
         if selected and selected:IsDescendantOf(self.Root) then
             local previous=self._previousSelection
@@ -491,7 +520,15 @@ function Window:SetOpen(value)
         end)
     end
 end
-function Window:Open() self:SetOpen(true) end
+function Window:Open()
+    if self._badgeDetached and self._badgePosition then
+        local area=self.Safe.AbsoluteSize;local p=self._badgePosition
+        self.Root.Position=UDim2.fromOffset(math.clamp(p.X.Offset,0,math.max(0,area.X-self.Root.Size.X.Offset)),
+            math.clamp(p.Y.Offset,0,math.max(0,area.Y-self._fullHeight)))
+    end
+    if self.Minimized then self:SetMinimized(false) end
+    self:SetOpen(true)
+end
 function Window:Close() self:SetOpen(false) end
 function Window:SetMinimized(value)
     assert(not self._dead,"Window destroyed")
@@ -499,6 +536,7 @@ function Window:SetMinimized(value)
     if self.Minimized==value then return end
     self.Minimized=value;self._minimizeTransition=(self._minimizeTransition or 0)+1
     local token=self._minimizeTransition
+    if value then self:_positionBadge() else self.Restore.Visible=false;self.Root.Visible=self.IsOpen end
     self._drag=nil;self._sliderDrag=nil
     if self._dropdown then self._dropdown:Close() end
     if self.Compact then self:_drawer(false) end
@@ -510,6 +548,7 @@ function Window:SetMinimized(value)
         GroupTransparency=value and 1 or 0},Theme.Motion.Slide,function()
         if token==self._minimizeTransition and self.Minimized then
             self.Body.Visible=false;self.Pages.Visible=false;self.PillBar.Visible=false
+            self.Root.Visible=false;self.Restore.Visible=true
         end
     end)
     -- Top-left anchoring means Size changes cannot move AbsolutePosition.
@@ -517,6 +556,53 @@ function Window:SetMinimized(value)
     animate(self,self.Root,{Size=UDim2.new(self.Root.Size.X,UDim.new(0,value and L.Header or self._fullHeight))},Theme.Motion.Slide)
     self.MinimizeIcon:Destroy()
     self.MinimizeIcon=icon(self.MinimizeButton,self.Minimized and "plus" or "minus",UDim2.fromOffset(13,13),C.Muted)
+end
+function Window:_positionBadge()
+    if not self._badgeDetached then self._badgePosition=self.Root.Position end
+    self.Restore.Position=self._badgePosition or self.Root.Position
+end
+function Window:SetBadgePosition(position,smooth)
+    assert(typeof(position)=="UDim2","Badge position must be UDim2")
+    local area=self.Safe.AbsoluteSize;local size=self.Restore.AbsoluteSize
+    local x=math.clamp(position.X.Scale*area.X+position.X.Offset,0,math.max(0,area.X-size.X))
+    local y=math.clamp(position.Y.Scale*area.Y+position.Y.Offset,0,math.max(0,area.Y-size.Y))
+    self._badgePosition=UDim2.fromOffset(x,y);self._badgeDetached=true
+    if smooth then animate(self,self.Restore,{Position=self._badgePosition},.06) else self.Restore.Position=self._badgePosition end
+end
+function Window:Notify(options)
+    if self._dead then return end
+    if type(options)=="string" then options={Title=self.HubName,Content=options} end
+    options=options or {}
+    for _,item in ipairs(table.clone(self._toasts)) do
+        if options.Id and item.Id==options.Id then item:Dismiss(true) end
+    end
+    while #self._toasts>=4 do self._toasts[1]:Dismiss(true) end
+    local toast=scope(self);toast.Id=options.Id;toast._closing=false
+    local duration=math.clamp(tonumber(options.Duration) or 3,0.5,15)
+    self._toastOrder=(self._toastOrder or 0)+1
+    toast.Slot=frame(self.ToastHost,"ToastSlot",{Size=UDim2.new(1,0,0,74),LayoutOrder=self._toastOrder})
+    toast.Card=make("CanvasGroup",toast.Slot,{Name="Toast",Size=UDim2.new(1,0,1,0),Position=UDim2.fromOffset(18,0),BackgroundTransparency=1,GroupTransparency=1})
+    round(toast.Card)
+    local surface=frame(toast.Card,"Surface",{Position=UDim2.fromOffset(1,1),Size=UDim2.new(1,-2,1,-2),BackgroundTransparency=0,BackgroundColor3=C.Card})
+    round(surface);stroke(surface,C.ToggleBorder,.45)
+    text(surface,options.Title or self.HubName,{Position=UDim2.fromOffset(12,8),Size=UDim2.new(1,-24,0,21),FontFace=Theme.Fonts.Medium})
+    text(surface,options.Content or options.Text or "",{Position=UDim2.fromOffset(12,31),Size=UDim2.new(1,-24,0,32),TextColor3=C.Muted,TextSize=Theme.Text.Small,TextWrapped=true,TextTruncate=Enum.TextTruncate.AtEnd})
+    local timer=frame(surface,"Timer",{Position=UDim2.new(0,0,1,-2),Size=UDim2.new(1,0,0,2),BackgroundTransparency=.35,BackgroundColor3=C.SliderFill})
+    table.insert(self._toasts,toast)
+    function toast:Dismiss(immediate)
+        if self._closing or self._dead then return end
+        self._closing=true
+        local items=self.Window._toasts
+        for i,item in ipairs(items) do if item==self then table.remove(items,i);break end end
+        local function finish() dispose(self);self.Slot:Destroy() end
+        if immediate then finish() else animate(self,self.Card,{Position=UDim2.fromOffset(18,0),GroupTransparency=1},Theme.Motion.Normal,finish) end
+    end
+    animate(toast,toast.Card,{Position=UDim2.new(),GroupTransparency=0},Theme.Motion.Normal)
+    animate(toast,timer,{Size=UDim2.new(0,0,0,2)},duration)
+    local thread
+    thread=task.delay(duration,function() toast._tasks[coroutine.running()]=nil;if not toast._dead then toast:Dismiss() end end)
+    toast._tasks[thread]=true
+    return toast
 end
 function Window:SetSearch(query)
     query=tostring(query or "")
@@ -609,6 +695,7 @@ function Window:Destroy()
     if self._subplaceTask then pcall(task.cancel,self._subplaceTask);self._subplaceTask=nil end
     self.Gui:Destroy()
     table.clear(self.Flags);table.clear(self.Controls);table.clear(self.Options);table.clear(self.Toggles);table.clear(self.Tabs)
+    table.clear(self._toasts)
 end
 
 function Tab:CreateSubTab(options)
