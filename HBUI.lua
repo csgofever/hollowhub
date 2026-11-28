@@ -35,7 +35,7 @@ local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local C, L = Theme.Colors, Theme.Layout
-local Library = { Theme = Theme, Version = 2 }
+local Library = { Theme = Theme, Version = 3 }
 Library.Name = "Hollow Hub"
 Library.HubName = "Hollow Hub"
 local SubplaceCache = {}
@@ -999,6 +999,102 @@ function Section:AddKeybind(options)
         control.Window._binding=control;control.Hit.Text="Press key"
     end)
     control:Set(options.Default,true)
+    return control
+end
+function Section:AddColorPicker(options)
+    options=options or {}
+    local control=self:_control(options,"ColorPicker",44)
+    control.Label.Size=UDim2.new(1,-48,0,44)
+    control.Hue=0;control.Saturation=0;control.Brightness=1
+    control.Hit=button(control.Frame,"ColorSwatch",{Position=UDim2.new(1,-36,0,9),Size=UDim2.fromOffset(36,26)})
+    round(control.Hit);stroke(control.Hit,C.ButtonBorder)
+    control.Pane=frame(control.Frame,"Picker",{Position=UDim2.fromOffset(0,48),Size=UDim2.new(1,0,0,options.Hex==false and 152 or 194),Visible=false})
+    control.SV=button(control.Pane,"SaturationValue",{Size=UDim2.new(1,0,0,112),BackgroundColor3=Color3.new(1,1,1)})
+    round(control.SV)
+    control.SVGradient=make("UIGradient",control.SV,{Color=ColorSequence.new(Color3.new(1,1,1),Color3.new(1,0,0))})
+    local shade=frame(control.SV,"ValueShade",{Size=UDim2.fromScale(1,1),BackgroundTransparency=0,BackgroundColor3=Color3.new(0,0,0)})
+    round(shade)
+    make("UIGradient",shade,{Rotation=90,Transparency=NumberSequence.new(1,0)})
+    control.Cursor=frame(control.SV,"Cursor",{AnchorPoint=Vector2.new(.5,.5),Size=UDim2.fromOffset(9,9),ZIndex=3})
+    round(control.Cursor,100);stroke(control.Cursor,C.Accent)
+    control.HueHit=button(control.Pane,"Hue",{Position=UDim2.fromOffset(0,116),Size=UDim2.new(1,0,0,36),BackgroundTransparency=1})
+    local hue=frame(control.HueHit,"Spectrum",{Position=UDim2.fromOffset(0,10),Size=UDim2.new(1,0,0,16),BackgroundTransparency=0,BackgroundColor3=Color3.new(1,1,1)})
+    round(hue)
+    local keys={};for i=0,6 do table.insert(keys,ColorSequenceKeypoint.new(i/6,Color3.fromHSV(i/6,1,1))) end
+    make("UIGradient",hue,{Color=ColorSequence.new(keys)})
+    control.HueCursor=frame(hue,"Cursor",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(0,.5),Size=UDim2.fromOffset(5,22),BackgroundTransparency=0,BackgroundColor3=C.Accent})
+    round(control.HueCursor,2)
+    control.Hex=make("TextBox",control.Pane,{Name="Hex",Position=UDim2.fromOffset(0,156),Size=UDim2.new(1,0,0,34),
+        BackgroundColor3=C.Input,BorderSizePixel=0,TextColor3=C.Text,FontFace=Theme.Fonts.Regular,TextSize=Theme.Text.Small,
+        ClearTextOnFocus=false,Text="#FFFFFF",Visible=options.Hex~=false})
+    round(control.Hex);stroke(control.Hex,C.ButtonBorder)
+    control.Hex.SelectionImageObject=control.Hit.SelectionImageObject
+    function control:_paintColor()
+        self.Hit.BackgroundColor3=self.Value
+        self.SVGradient.Color=ColorSequence.new(Color3.new(1,1,1),Color3.fromHSV(self.Hue,1,1))
+        self.Cursor.Position=UDim2.fromScale(self.Saturation,1-self.Brightness)
+        self.HueCursor.Position=UDim2.fromScale(self.Hue,.5)
+        self.Hex.Text="#"..self.Value:ToHex():upper()
+    end
+    function control:Set(value,silent)
+        assert(typeof(value)=="Color3","Color picker expects Color3")
+        local changed=self.Value~=value
+        local h,s,v=value:ToHSV()
+        if s>0 then self.Hue=h end
+        self.Saturation=s;self.Brightness=v
+        self:_value(value,true);self:_paintColor()
+        if changed and not silent then self:_changed(value) end
+    end
+    function control:Close()
+        self.Opened=false;self.Pane.Visible=false;self.Frame.Size=UDim2.new(1,0,0,44);self._colorInput=nil
+    end
+    function control:Open()
+        if self.Disabled then return end
+        self.Opened=true;self.Pane.Visible=true;self.Frame.Size=UDim2.new(1,0,0,options.Hex==false and 200 or 242)
+    end
+    local function update(input,mode)
+        if control.Disabled then return end
+        if mode=="hue" then
+            if hue.AbsoluteSize.X<=0 then return end
+            control.Hue=math.clamp((input.Position.X-hue.AbsolutePosition.X)/hue.AbsoluteSize.X,0,1)
+        else
+            if control.SV.AbsoluteSize.X<=0 or control.SV.AbsoluteSize.Y<=0 then return end
+            control.Saturation=math.clamp((input.Position.X-control.SV.AbsolutePosition.X)/control.SV.AbsoluteSize.X,0,1)
+            control.Brightness=1-math.clamp((input.Position.Y-control.SV.AbsolutePosition.Y)/control.SV.AbsoluteSize.Y,0,1)
+        end
+        control:Set(Color3.fromHSV(control.Hue,control.Saturation,control.Brightness))
+    end
+    local function begin(input,mode)
+        if control.Disabled then return end
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            control._colorInput={input=input,mode=mode};update(input,mode)
+        elseif input.KeyCode==Enum.KeyCode.Left or input.KeyCode==Enum.KeyCode.DPadLeft then
+            if mode=="hue" then control.Hue=(control.Hue-.02)%1 else control.Saturation=math.max(0,control.Saturation-.02) end
+            control:Set(Color3.fromHSV(control.Hue,control.Saturation,control.Brightness))
+        elseif input.KeyCode==Enum.KeyCode.Right or input.KeyCode==Enum.KeyCode.DPadRight then
+            if mode=="hue" then control.Hue=(control.Hue+.02)%1 else control.Saturation=math.min(1,control.Saturation+.02) end
+            control:Set(Color3.fromHSV(control.Hue,control.Saturation,control.Brightness))
+        elseif mode=="sv" and (input.KeyCode==Enum.KeyCode.Up or input.KeyCode==Enum.KeyCode.DPadUp) then
+            control.Brightness=math.min(1,control.Brightness+.02);control:Set(Color3.fromHSV(control.Hue,control.Saturation,control.Brightness))
+        elseif mode=="sv" and (input.KeyCode==Enum.KeyCode.Down or input.KeyCode==Enum.KeyCode.DPadDown) then
+            control.Brightness=math.max(0,control.Brightness-.02);control:Set(Color3.fromHSV(control.Hue,control.Saturation,control.Brightness))
+        end
+    end
+    connect(control,control.Hit.Activated,function() if control.Opened then control:Close() else control:Open() end end)
+    connect(control,control.SV.InputBegan,function(input) begin(input,"sv") end)
+    connect(control,control.HueHit.InputBegan,function(input) begin(input,"hue") end)
+    connect(control,UIS.InputChanged,function(input)
+        local drag=control._colorInput
+        if drag and (input==drag.input or input.UserInputType==Enum.UserInputType.MouseMovement) then update(input,drag.mode) end
+    end)
+    connect(control,UIS.InputEnded,function(input)
+        if control._colorInput and (input==control._colorInput.input or input.UserInputType==Enum.UserInputType.MouseButton1) then control._colorInput=nil end
+    end)
+    connect(control,control.Hex.FocusLost,function()
+        local hex=control.Hex.Text:match("^%s*#?(%x%x%x%x%x%x)%s*$")
+        if hex then control:Set(Color3.fromHex(hex)) else control:_paintColor() end
+    end)
+    control:Set(options.Default or C.SliderFill,true)
     return control
 end
 function Section:AddButton(options)
