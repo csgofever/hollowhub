@@ -9,6 +9,7 @@ local Theme = {
         Muted = Color3.fromRGB(133, 138, 148), Dim = Color3.fromRGB(88, 93, 103),
         Accent = Color3.fromRGB(225, 230, 238), Contrast = Color3.fromRGB(14, 15, 18),
         BrandAccent = Color3.fromRGB(205, 210, 218),
+        LogoH = Color3.fromRGB(235, 238, 242),
         ToggleOn = Color3.fromRGB(73, 86, 105), ToggleBorder = Color3.fromRGB(112, 127, 149),
         ToggleKnob = Color3.fromRGB(225, 230, 238), SliderFill = Color3.fromRGB(175, 190, 212),
         Button = Color3.fromRGB(28, 32, 40), ButtonHover = Color3.fromRGB(38, 44, 54),
@@ -173,7 +174,7 @@ local function brandMark(parent, position, size, logoText)
     }
     for i,b in ipairs(bars) do
         frame(mark,"Bar"..i,{Position=UDim2.fromScale(b[1]/40,b[2]/36),Size=UDim2.fromScale(b[3]/40,b[4]/36),
-            Rotation=b[5],BackgroundTransparency=0,BackgroundColor3=b[6] and C.BrandAccent or C.Accent})
+            Rotation=b[5],BackgroundTransparency=0,BackgroundColor3=b[6] and C.BrandAccent or C.LogoH})
     end
     return mark
 end
