@@ -66,18 +66,43 @@ local function finite(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
--- UI construction is separate from feature handlers, following the shape
--- of Obsidian's Example.lua while using HBUI's native API throughout.
+-- A sub-option is dead while its card's master toggle is off. The feature core sees
+-- the gated value, so a child toggle can never act on its own.
+local Parent = {
+    AutoCalibrate = "AutoGreen",
+    ContestLabel = "ShotContest", ContestColors = "ShotContest", ContestBallOnly = "ShotContest",
+    ContestWho = "ShotContest",
+    OpenOnly = "AutoShoot", PlantedShot = "AutoShoot",
+    DunkMove = "AutoDunk", DunkOpenOnly = "AutoDunk",
+    JellyContested = "AutoJelly", JellyDouble = "AutoJelly",
+    AntiScreen = "AntiPush",
+    AutoHoldG = "AutoGuard", GuardSprint = "AutoGuard", GuardTeamCheck = "AutoGuard",
+    BallHandlerOnly = "AutoGuard", GuardWarmUp = "AutoGuard", CutHimOff = "AutoGuard",
+    ReadHisMoves = "AutoGuard", AntiAnkle = "AutoGuard", IgnoreSlowMoves = "AutoGuard",
+    PingCushion = "AutoGuard", ShowGuardCoverage = "AutoGuard", HoldGround = "AutoGuard",
+    BlockTeamCheck = "AutoBlock", SwatAway = "AutoBlock", BlockWarmUp = "AutoBlock",
+    ReadFakes = "AutoBlock", BlockStep = "AutoBlock",
+    ReachEarly = "AutoIntercept", LaneSteals = "AutoIntercept",
+    OnlyWhenExposed = "AutoSteal",
+    BallMagnet = "AutoRebound",
+    MaxAcceleration = "MaxStats", MaxBallHandle = "MaxStats", MaxLateral = "MaxStats",
+    EspTeam = "Esp", EspStamina = "Esp", EspBallOnly = "Esp",
+    HideEveryone = "HideName", HideRemove = "HideName",
+}
+Hub.Parent = Parent
+
+-- UI construction is separate from the feature handlers.
 local Tabs = {
     Home = Window:CreateTab({ Name = "Home", Icon = "home" }),
-    Offense = Window:CreateTab({ Name = "Offense", Icon = "target", DefaultSubTab = "Shooting" }),
-    Dribbling = Window:CreateTab({ Name = "Dribbling", Icon = "activity", DefaultSubTab = "Input" }),
-    Defense = Window:CreateTab({ Name = "Defense", Icon = "shield", DefaultSubTab = "Automation" }),
+    Shoot = Window:CreateTab({ Name = "Shoot", Icon = "target" }),
+    Dribble = Window:CreateTab({ Name = "Dribble", Icon = "activity" }),
+    Defend = Window:CreateTab({ Name = "Defend", Icon = "shield" }),
     Player = Window:CreateTab({ Name = "Player", Icon = "user" }),
     Visuals = Window:CreateTab({ Name = "Visuals", Icon = "eye" }),
     Settings = Window:CreateTab({ Name = "Settings", Icon = "settings" }),
 }
 Hub.Tabs = Tabs
+
 local Session = Tabs.Home:CreateSection({ Title = "This Session", Icon = "home", Column = 1 })
 local SessionStats = Session:AddLabel("Shots: 0 perfect of 0 (0%)")
 local Uptime = Session:AddLabel("Uptime: 0m 00s")
@@ -85,116 +110,333 @@ Session:AddLabel("Place: " .. tostring(game.PlaceId))
 local Performance = Tabs.Home:CreateSection({ Title = "Performance", Icon = "activity", Column = 1 })
 local PerformanceText = Performance:AddLabel("Measuring frame rate...")
 local Action = Performance:AddLabel("Action: Idle")
+local Movement = Performance:AddLabel("Movement: unavailable")
 local Learning = Tabs.Home:CreateSection({ Title = "AutoGreen", Icon = "target", Column = 2 })
 local EngineStatus = Learning:AddLabel("Engine: Starting")
 local LastShot = Learning:AddLabel("Last timing: None")
 local MeterStatus = Learning:AddParagraph({ Title = "Meter", Content = "Waiting for a shot" })
 local MessageCard = Tabs.Home:CreateSection({ Title = "Status", Icon = "shield", Column = 2 })
 local Message = MessageCard:AddLabel("Ready")
+local Wiring = MessageCard:AddLabel("Input remotes: checking")
+local Contest = MessageCard:AddLabel("Contest: off")
 
-local Shooting = Tabs.Offense:CreateSection({ Title = "AutoGreen", Icon = "target", Column = 1 })
-Shooting:AddToggle({ Name = "AutoGreen", Default = false, Flag = "AutoGreen" })
-Shooting:AddKeybind({ Name = "Toggle AutoGreen", Default = Enum.KeyCode.F6, Flag = "AutoGreenKey", Callback = function()
-    Toggles.AutoGreen:SetValue(not Toggles.AutoGreen.Value)
-end })
-Shooting:AddSlider({ Name = "Ping compensation", Min = 0, Max = 2, Default = 1, Increment = 0.05, Flag = "PingScale" })
-Shooting:AddSlider({ Name = "Extra lead (ms)", Min = 0, Max = 100, Default = 12, Increment = 1, Flag = "ExtraLeadMs" })
-Shooting:AddSlider({ Name = "Perfect Chance (%)", Min = 0, Max = 100, Default = 100, Increment = 1, Flag = "PerfectChance" })
-Shooting:AddParagraph({Title="Natural timing",Content="100% selects the exact calculated target. Lower values choose a varied target on some shots. This is a target-selection chance, not a guaranteed scoring percentage."})
-Shooting:AddParagraph({ Title = "Hold-to-shoot", Content = "Hold your normal shoot input. The controller releases it using the replicated meter, geometry, and timing feedback." })
-local Layups = Tabs.Offense:CreateSection({ Title = "Dunks", Icon = "activity", Column = 2 })
-Layups:AddToggle({ Name = "Dunk release sync", Default = true, Flag = "DunkRelease" })
-Layups:AddSlider({ Name = "Dunk release delay (ms)", Min = 0, Max = 300, Default = 60, Increment = 5, Flag = "DunkDelayMs" })
-local Calibration = Tabs.Offense:CreateSection({ Title = "Learning", Icon = "chart", Column = 2 })
-local CalibrationText = Calibration:AddLabel("Calibrated meters: 0")
-Calibration:AddToggle({Name="Auto calibration",Default=true,Flag="AutoCalibrate"})
-Calibration:AddToggle({ Name = "Debug diagnostics", Default = false, Flag = "Debug" })
-Calibration:AddButton({ Name = "Reset Calibration", Callback = function()
+-- Data-driven control builder. "bind" adds a keybind that flips the toggle, and every
+-- Flag and every bind Flag lands in the saved configuration automatically.
+local function Build(section, items)
+    for _, item in ipairs(items) do
+        local kind = item[1]
+        if kind == "toggle" then
+            local control = section:AddToggle({ Name = item[2], Flag = item[3], Default = item[4] == true })
+            if item.bind then
+                section:AddKeybind({ Name = "Bind: " .. item[2], Flag = item[3] .. "Key", Default = item.bind ~= true and item.bind or nil,
+                    Callback = function() control:SetValue(not control.Value) end })
+            end
+        elseif kind == "slider" then
+            section:AddSlider({ Name = item[2], Flag = item[3], Default = item[4],
+                Min = item[5], Max = item[6], Increment = item[7] })
+        elseif kind == "dropdown" then
+            section:AddDropdown({ Name = item[2], Flag = item[3], Default = item[4], Options = item[5] })
+        elseif kind == "color" then
+            section:AddColorPicker({ Name = item[2], Flag = item[3], Default = item[4] })
+        elseif kind == "label" then
+            section:AddParagraph({ Title = item[2], Content = item[3] })
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- Shoot
+----------------------------------------------------------------------
+local Green = Tabs.Shoot:CreateSection({ Title = "Auto Green", Icon = "target", Column = 1 })
+Green:AddParagraph({ Title = "Hold to shoot", Content = "Hold your normal shoot input. The controller releases it on the green using the replicated meter, geometry, and timing feedback." })
+Build(Green, {
+    { "toggle", "Auto Green", "AutoGreen", false, bind = Enum.KeyCode.F6 },
+    { "slider", "Release timing (ms)", "ExtraLeadMs", 12, 0, 100, 1 },
+    { "slider", "Ping compensation", "PingScale", 1, 0, 2, 0.05 },
+    { "slider", "Perfect Chance (%)", "PerfectChance", 100, 0, 100, 1 },
+    { "toggle", "Self calibrate", "AutoCalibrate", true },
+    { "toggle", "Debug diagnostics", "Debug", false },
+    { "toggle", "Dunk release sync", "DunkRelease", true },
+    { "slider", "Dunk release delay (ms)", "DunkDelayMs", 60, 0, 300, 5 },
+})
+local CalibrationText = Green:AddLabel("Calibrated meters: 0")
+Green:AddButton({ Name = "Reset Calibration", Callback = function()
     if State.Engine then
         State.Engine:ResetCalibration(); Message:Set("Calibration reset")
         Window:Notify({Id="calibration",Title="Calibration Reset",Content="Learned meter data has been cleared."})
     else Window:Notify({Title="AutoGreen",Content="The engine is not ready yet."}) end
 end })
+Green:AddParagraph({Title="Natural timing",Content="100% selects the exact calculated target. Lower values choose a varied target on some shots. This is a target-selection chance, not a guaranteed scoring percentage."})
 
-local Input = Tabs.Dribbling:CreateSection({ Title = "Input Monitor", Icon = "key", Column = 1 })
-Input:AddToggle({ Name = "Monitor keyboard", Default = true, Flag = "MonitorInput" })
-local LastInput = Input:AddLabel("Last key: None")
-local Movement = Input:AddLabel("Movement: Idle")
-Tabs.Dribbling:CreateSection({ Title = "Session", Icon = "activity", Column = 2 })
-    :AddParagraph({ Title = "Input telemetry", Content = "Shows input and movement without sending or changing inputs." })
+local ContestCard = Tabs.Shoot:CreateSection({ Title = "Shot Contest", Icon = "shield", Column = 2 })
+ContestCard:AddParagraph({ Title = "Shot Contest", Content = "Shows how contested your shot is: open, contested or smothered." })
+Build(ContestCard, {
+    { "toggle", "Shot Contest", "ShotContest", false, bind = true },
+    { "toggle", "Contest Label Over Head", "ContestLabel", false, bind = true },
+    { "toggle", "Contest Colors On Character", "ContestColors", true, bind = true },
+    { "slider", "Contest radius", "ContestRange", 6, 2, 20, 0.5 },
+    { "slider", "Label height", "ContestHeight", 4.2, 2, 8, 0.1 },
+    { "slider", "Label view range", "ContestViewRange", 120, 20, 400, 10 },
+    { "slider", "Label opacity (%)", "ContestOpacity", 85, 10, 100, 1 },
+    { "slider", "Label text size", "ContestTextSize", 13, 8, 30, 1 },
+    { "slider", "Character glow (%)", "GlowStrength", 60, 5, 100, 1 },
+    { "toggle", "Only with the ball", "ContestBallOnly", true },
+    { "toggle", "Name who is covering", "ContestWho", true },
+    { "dropdown", "Label style", "ContestStyle", "Percent", { "Percent", "Bar" } },
+    { "dropdown", "Label color", "ContestColorMode", "Contest Colors", { "Contest Colors", "Custom" } },
+    { "color", "Custom label color", "ContestLabelColor", Color3.fromRGB(255, 255, 255) },
+})
 
-local DefenseTelemetry=Tabs.Defense:CreateSubTab({Name="Telemetry",Icon="chart"})
-local Defense = DefenseTelemetry:CreateSection({ Title = "Contest", Icon = "shield", Column = 1 })
-local Contest = Defense:AddLabel("Last contest: No feedback yet")
-Defense:AddDropdown({ Name = "Practice focus", Options = { "Footwork", "Contest", "Timing" }, Default = "Contest", Flag = "PracticeFocus" })
-local Focus = Defense:AddLabel("Focus: Contest")
-DefenseTelemetry:CreateSection({ Title = "Tracking", Icon = "chart", Column = 2 })
-    :AddParagraph({ Title = "Feedback", Content = "Contest telemetry comes from the same local shot feedback used by AutoGreen." })
+local DunkCard = Tabs.Shoot:CreateSection({ Title = "Auto Dunk", Icon = "activity", Column = 1 })
+DunkCard:AddParagraph({ Title = "Auto Dunk", Content = "Dunks from the right spot when a rim is ahead." })
+Build(DunkCard, {
+    { "toggle", "Auto Dunk", "AutoDunk", false, bind = true },
+    { "dropdown", "Dunk Type", "DunkType", "Both", { "Both", "Driving Only", "Standing Only" } },
+    { "slider", "Dunk range", "DunkRange", 30, 5, 40, 0.5 },
+    { "toggle", "Drive into the dunk", "DunkMove", false, bind = true },
+    { "toggle", "Only when open", "DunkOpenOnly", false, bind = true },
+    { "slider", "Open range", "DunkOpenRange", 6, 1, 20, 0.5 },
+})
 
--- Feature controls are data-driven; every Flag is automatically persisted.
-local Glides=Tabs.Dribbling:CreateSubTab({Name="Glides",Icon="activity"})
-Tabs.Dribbling:SelectSubTab(Glides)
-local OffenseAuto=Tabs.Offense:CreateSubTab({Name="Automation",Icon="chart"})
-local Groups={
-    {OffenseAuto,"Auto Shoot",1,{
-        {"toggle","Auto Shoot","AutoShoot",false},{"slider","Maximum range","ShootRange",80,5,100,1},
-        {"slider","Shot cooldown (s)","ShootCooldown",1.5,.5,5,.1},{"slider","Shot timeout (s)","ShotTimeout",2.5,1,5,.1}}},
-    {OffenseAuto,"Dunk Tuning",2,{
-        {"toggle","Auto Dunk","AutoDunk",false},{"slider","Dunk range","DunkRange",13,4,18,.5}}},
-    {OffenseAuto,"Shot Contest",1,{
-        {"toggle","Wait for open shot","ShotContest",false},{"slider","Maximum contest (%)","MaxContest",20,0,100,1},
-        {"slider","Contest radius","ContestRange",10,3,20,.5}}},
-    {OffenseAuto,"Auto Jelly",2,{
-        {"toggle","Auto Jelly","AutoJelly",false},{"slider","Jelly Chance (%)","JellyChance",100,0,100,1},
-        {"slider","Threat / layup radius","JellyRange",13,4,18,.5}}},
-    {Glides,"Dribble Glide",1,{
-        {"toggle","Dribble Glide","DribbleGlide",false},{"slider","Top Speed","DribbleTopSpeed",15,1,25,.5},
-        {"slider","Strength (%)","GlideStrength",100,0,100,1},{"slider","Length (ms)","GlideLength",900,100,1500,25}}},
-    {Glides,"Dribble Enhancer",2,{
-        {"toggle","Dribble Enhancer","DribbleEnhancer",false},{"slider","Enhancer","Enhancer",.02,0,.25,.01},
-        {"slider","Enhanced speed cap","EnhancerSpeedCap",20,5,30,.5}}},
-    {Glides,"Gather Step Glide",2,{
-        {"toggle","Gather Step Glide","GatherGlide",false},{"slider","Top Speed","GatherTopSpeed",14,1,25,.5},
-        {"slider","Length (ms)","GatherLength",450,100,900,25}}},
-    {Glides,"Shot Glide",1,{
-        {"toggle","Shot Glide","ShotGlide",false},{"slider","Top Speed","ShotTopSpeed",10,1,20,.5},
-        {"slider","Length (ms)","ShotGlideLength",300,100,600,25}}},
-    {Tabs.Defense,"Auto Guard",1,{
-        {"toggle","Auto Guard","AutoGuard",false},{"slider","Guard range","GuardRange",22,5,35,1},
-        {"slider","Spacing","GuardGap",4,1,9,.25},{"slider","Follow speed","GuardSpeed",13,5,20,.5},
-        {"toggle","Ignore teams","IgnoreTeam",false}}},
-    {Tabs.Defense,"Auto Steal",2,{
-        {"toggle","Auto Steal","AutoSteal",false},{"slider","Steal range","StealRange",6,2,10,.25},
-        {"slider","Steal cooldown (s)","StealCooldown",.8,.4,3,.1}}},
-    {Tabs.Defense,"Auto Block",1,{
-        {"toggle","Auto Block","AutoBlock",false},{"slider","Block range","BlockRange",9,3,15,.5},
-        {"slider","Reaction (ms)","BlockReaction",140,0,500,10},{"slider","Jump cooldown (s)","BlockCooldown",1,.5,3,.1}}},
-    {Tabs.Defense,"Auto Rebound",2,{
-        {"toggle","Auto Rebound","AutoRebound",false},{"slider","Rebound range","ReboundRange",9,3,15,.5},
-        {"slider","Height limit","ReboundHeight",15,5,25,.5},{"slider","Cooldown (s)","ReboundCooldown",1,.5,3,.1}}},
-    {Tabs.Player,"Movement",1,{
-        {"toggle","Stamina Lock","StaminaLock",false},{"toggle","Always Sprint","AlwaysSprint",false},
-        {"toggle","Custom Walkspeed","CustomWalkspeed",false},{"slider","Walkspeed","Walkspeed",16,5,35,.5}}},
-    {Tabs.Player,"Player State",2,{
-        {"toggle","No Stun","NoStun",false},{"toggle","No Debounce","NoDebounce",false},{"toggle","No Cold Zone","NoColdZone",false}}},
-}
-for _,definition in ipairs(Groups)do
-    local section=definition[1]:CreateSection({Title=definition[2],Column=definition[3],Icon="sliders"})
-    for _,item in ipairs(definition[4])do
-        if item[1]=="toggle"then section:AddToggle({Name=item[2],Flag=item[3],Default=item[4]})
-        else section:AddSlider({Name=item[2],Flag=item[3],Default=item[4],Min=item[5],Max=item[6],Increment=item[7]})end
-    end
-end
+local ShootCard = Tabs.Shoot:CreateSection({ Title = "Auto Shoot", Icon = "target", Column = 2 })
+ShootCard:AddParagraph({ Title = "Auto Shoot", Content = "Takes the shot when you are open and in range. Auto Green owns the release, so it switches on with this." })
+Build(ShootCard, {
+    { "toggle", "Auto Shoot", "AutoShoot", false, bind = true },
+    { "slider", "Shoot range (studs)", "ShootRange", 24, 5, 120, 1 },
+    { "slider", "Shoot delay (ms)", "ShootDelay", 300, 0, 1500, 10 },
+    { "toggle", "Only When Open", "OpenOnly", false, bind = true },
+    { "slider", "Open range (studs)", "OpenRange", 6, 1, 20, 0.5 },
+    { "slider", "Ignore contest (%)", "IgnoreContest", 0, 0, 100, 1 },
+    { "slider", "Max contest (%)", "MaxContest", 35, 0, 100, 1 },
+    { "slider", "Min shot distance", "MinShot", 0, 0, 40, 1 },
+    { "slider", "Max shot distance", "MaxShot", 120, 10, 120, 1 },
+    { "toggle", "Planted Shot", "PlantedShot", false, bind = true },
+    { "label", "Defender check", "The open and contest checks use the contest radius from the Shot Contest card." },
+})
 
-local HUD = Tabs.Visuals:CreateSection({ Title = "Session HUD", Icon = "eye", Column = 1 })
+----------------------------------------------------------------------
+-- Dribble
+----------------------------------------------------------------------
+Build(Tabs.Dribble:CreateSection({ Title = "Dribble Glide", Icon = "activity", Column = 1 }), {
+    { "toggle", "Dribble Glide", "DribbleGlide", false, bind = true },
+    { "slider", "Top Speed", "DribbleGlideSpeed", 10, 1, 27, 0.5 },
+    { "slider", "Strength (%)", "DribbleGlideStrength", 30, 0, 100, 1 },
+    { "slider", "Length (ms)", "DribbleGlideTime", 350, 100, 1200, 10 },
+})
+Build(Tabs.Dribble:CreateSection({ Title = "Gather Step Glide", Icon = "activity", Column = 2 }), {
+    { "toggle", "Gather Step Glide", "GatherGlide", false, bind = true },
+    { "slider", "Top Speed", "GatherGlideSpeed", 14, 1, 27, 0.5 },
+    { "slider", "Strength (%)", "GatherGlideStrength", 100, 0, 100, 1 },
+    { "slider", "Length (ms)", "GatherGlideTime", 500, 100, 1200, 10 },
+})
+Build(Tabs.Dribble:CreateSection({ Title = "Shot Glide", Icon = "activity", Column = 1 }), {
+    { "toggle", "Shot Glide", "ShotGlide", false, bind = true },
+    { "slider", "Top Speed", "ShotGlideSpeed", 10, 1, 27, 0.5 },
+    { "slider", "Strength (%)", "ShotGlideStrength", 60, 0, 100, 1 },
+    { "slider", "Length (ms)", "ShotGlideTime", 440, 100, 1200, 10 },
+})
+Build(Tabs.Dribble:CreateSection({ Title = "Dribble Enhancer", Icon = "activity", Column = 2 }), {
+    { "toggle", "Dribble Enhancer", "DribbleEnhancer", false, bind = true },
+    { "slider", "Enhancer amount", "DribbleEnhancerAmount", 0.02, 0, 0.25, 0.01 },
+})
+local JellyCard = Tabs.Dribble:CreateSection({ Title = "Auto Jelly", Icon = "activity", Column = 1 })
+JellyCard:AddParagraph({ Title = "Auto Jelly", Content = "Fires the clutch input early in the gather, not after the shot is already up." })
+Build(JellyCard, {
+    { "toggle", "Auto Jelly", "AutoJelly", false, bind = true },
+    { "slider", "Jelly chance (%)", "JellyChance", 100, 0, 100, 1 },
+    { "slider", "Rim radius", "JellyRange", 13, 4, 25, 0.5 },
+    { "slider", "Input window (ms)", "JellyWindow", 400, 80, 900, 10 },
+    { "toggle", "Only when contested", "JellyContested", false, bind = true },
+    { "slider", "Defender radius", "JellyDefender", 8, 2, 20, 0.5 },
+    { "toggle", "Double clutch", "JellyDouble", false, bind = true },
+})
+local PushCard = Tabs.Dribble:CreateSection({ Title = "Anti Push", Icon = "activity", Column = 2 })
+PushCard:AddParagraph({ Title = "Anti Push", Content = "Bumping a defender while you dribble stamps a push timer that kills your acceleration for 0.4s and your dribble boost for a full second. This clears it." })
+Build(PushCard, {
+    { "toggle", "Anti Push", "AntiPush", false, bind = true },
+    { "toggle", "Also clear screens", "AntiScreen", false, bind = true },
+})
+local InputCard = Tabs.Dribble:CreateSection({ Title = "Input Monitor", Icon = "key", Column = 2 })
+InputCard:AddToggle({ Name = "Monitor keyboard", Default = true, Flag = "MonitorInput" })
+local LastInput = InputCard:AddLabel("Last key: None")
+
+----------------------------------------------------------------------
+-- Defend
+----------------------------------------------------------------------
+local BlockCard = Tabs.Defend:CreateSection({ Title = "Auto Block", Icon = "shield", Column = 1 })
+BlockCard:AddParagraph({ Title = "Auto Block", Content = "Jumps on its own when you are in front of the shooter, timed to the release." })
+Build(BlockCard, {
+    { "toggle", "Auto Block", "AutoBlock", false, bind = true },
+    { "slider", "Range", "BlockRange", 15, 3, 30, 0.5 },
+    { "dropdown", "Shots To Block", "BlockShots", "All Shots", { "All Shots", "Jumpshots Only", "Layups And Dunks" } },
+    { "toggle", "Team Check", "BlockTeamCheck", true, bind = true },
+    { "slider", "Block Delay", "BlockDelay", 170, 0, 600, 10 },
+    { "slider", "Rim Delay", "RimDelay", 60, 0, 400, 10 },
+    { "toggle", "Swat Away", "SwatAway", true, bind = true },
+    { "toggle", "Step In", "BlockStep", true, bind = true },
+    { "toggle", "Read Fakes", "ReadFakes", true, bind = true },
+    { "toggle", "Sit Out Warm-Up", "BlockWarmUp", true, bind = true },
+})
+Build(Tabs.Defend:CreateSection({ Title = "Block Tuning", Icon = "sliders", Column = 1 }), {
+    { "slider", "Lunge Speed", "LungeSpeed", 24, 5, 27, 0.5 },
+    { "slider", "Lunge Length", "LungeLength", 10, 1, 60, 1 },
+    { "slider", "Jump Delay", "JumpDelay", 50, 0, 400, 5 },
+    { "slider", "Cooldown", "BlockCooldown", 0.8, 0.2, 4, 0.1 },
+})
+local ReboundCard = Tabs.Defend:CreateSection({ Title = "Auto Rebound", Icon = "shield", Column = 1 })
+ReboundCard:AddParagraph({ Title = "Auto Rebound", Content = "Jumps for a ball coming off the rim." })
+Build(ReboundCard, {
+    { "toggle", "Auto Rebound", "AutoRebound", false, bind = true },
+    { "slider", "Rebound Range", "ReboundRange", 25, 3, 40, 0.5 },
+    { "slider", "Jump Early By", "JumpEarly", 350, 0, 900, 10 },
+    { "toggle", "Ball Magnet (!)", "BallMagnet", false, bind = true },
+    { "slider", "Magnet Range", "MagnetRange", 12, 4, 24, 0.5 },
+})
+local InterceptCard = Tabs.Defend:CreateSection({ Title = "Auto Intercept", Icon = "shield", Column = 1 })
+InterceptCard:AddParagraph({ Title = "Auto Intercept", Content = "Reaches at a pass in flight, and can sit in the passing lane." })
+Build(InterceptCard, {
+    { "toggle", "Auto Intercept", "AutoIntercept", false, bind = true },
+    { "slider", "Reach Range", "ReachRange", 4, 1, 12, 0.25 },
+    { "toggle", "Reach Early", "ReachEarly", false, bind = true },
+    { "toggle", "Lane Steals", "LaneSteals", false, bind = true },
+    { "slider", "Lane Range", "LaneRange", 10, 3, 30, 0.5 },
+})
+local HumanCard = Tabs.Defend:CreateSection({ Title = "Humanization", Icon = "user", Column = 1 })
+HumanCard:AddParagraph({ Title = "Humanization", Content = "Applies to guard, block, steal, intercept and rebound. At zero everything reacts instantly, which is what reads as blatant." })
+Build(HumanCard, {
+    { "slider", "Reaction Time", "ReactionTime", 0, 0, 500, 10 },
+    { "slider", "Smoothness", "Smoothness", 0, 0, 1, 0.05 },
+    { "slider", "Mistakes", "Mistakes", 0, 0, 100, 1 },
+    { "slider", "Get Crossed", "GetCrossed", 0, 0, 100, 1 },
+    { "slider", "Stance Delay", "StanceDelay", 0, 0, 600, 10 },
+    { "toggle", "Hold Ground", "HoldGround", false, bind = true },
+    { "toggle", "Legit Look", "LegitLook", false, bind = true },
+})
+
+local ChaseCard = Tabs.Defend:CreateSection({ Title = "Chase Down Block", Icon = "activity", Column = 2 })
+ChaseCard:AddParagraph({ Title = "Chase Down Block", Content = "Runs down a handler who is ahead of you and driving at your rim." })
+Build(ChaseCard, {
+    { "toggle", "Chase Down Block", "ChaseBlock", false, bind = true },
+    { "slider", "Chase Range", "ChaseRange", 30, 5, 60, 1 },
+})
+local GuardCard = Tabs.Defend:CreateSection({ Title = "Auto Guard", Icon = "shield", Column = 2 })
+GuardCard:AddParagraph({ Title = "Auto Guard", Content = "You have to set this up yourself to make it good: it depends on your ping and your build. Legit presses movement keys and lets the game slide and animate you. Blatant writes your velocity straight to the spot." })
+Build(GuardCard, {
+    { "toggle", "Auto Guard", "AutoGuard", false, bind = true },
+    { "dropdown", "Mode", "GuardMode", "Legit", { "Legit", "Blatant" } },
+    { "toggle", "Auto Hold G", "AutoHoldG", true, bind = true },
+    { "toggle", "Sprint", "GuardSprint", true, bind = true },
+    { "slider", "Stop Sprinting Under", "GuardStaminaFloor", 25, 0, 100, 1 },
+    { "toggle", "Team Check", "GuardTeamCheck", true, bind = true },
+    { "toggle", "Ball Handler Only", "BallHandlerOnly", false, bind = true },
+    { "toggle", "Sit Out Warm-Up", "GuardWarmUp", true, bind = true },
+    { "toggle", "Cut Him Off", "CutHimOff", true, bind = true },
+    { "toggle", "Read His Moves", "ReadHisMoves", true, bind = true },
+    { "toggle", "Anti Ankle Break", "AntiAnkle", true, bind = true },
+    { "dropdown", "Guard Who", "GuardWho", "Auto", { "Auto", "Ball Handler", "Nearest Player" } },
+    { "slider", "Guard Range", "GuardRange", 16, 4, 40, 0.5 },
+    { "slider", "Distance", "GuardDistance", 4, 0.5, 12, 0.5 },
+    { "slider", "Drive Cushion", "DriveCushion", 2, 0, 8, 0.5 },
+    { "toggle", "Ping Cushion", "PingCushion", true, bind = true },
+    { "slider", "Wait At The Line", "WaitAtLine", 100, 0, 100, 1 },
+    { "slider", "Prediction", "Prediction", 150, 0, 600, 10 },
+    { "toggle", "Ignore Slow Moves", "IgnoreSlowMoves", false, bind = true },
+    { "slider", "Slow Move Speed", "SlowMoveSpeed", 8, 1, 20, 0.5 },
+    { "slider", "Creep Distance", "CreepDistance", 25, 1, 60, 1 },
+    { "slider", "Strength", "GuardStrength", 4, 1, 10, 1 },
+    { "slider", "Snap Distance", "SnapDistance", 2.5, 0, 10, 0.25 },
+    { "toggle", "Show Guard Coverage", "ShowGuardCoverage", false, bind = true },
+    { "slider", "Coverage Size", "CoverageSize", 60, 10, 200, 5 },
+})
+local CloseCard = Tabs.Defend:CreateSection({ Title = "Close Out", Icon = "shield", Column = 2 })
+Build(CloseCard, {
+    { "toggle", "Close Out On Shots", "CloseOut", false, bind = true },
+    { "slider", "Close Out Distance", "CloseOutDistance", 3, 0.5, 12, 0.5 },
+})
+local StealCard = Tabs.Defend:CreateSection({ Title = "Auto Steal", Icon = "shield", Column = 2 })
+StealCard:AddParagraph({ Title = "Auto Steal", Content = "Reaches in when the ball is exposed." })
+Build(StealCard, {
+    { "toggle", "Auto Steal", "AutoSteal", false, bind = true },
+    { "slider", "Steal Range", "StealRange", 4, 1, 12, 0.25 },
+    { "toggle", "Only When Exposed", "OnlyWhenExposed", true, bind = true },
+    { "slider", "Cooldown", "StealCooldown", 1.5, 0.3, 5, 0.1 },
+})
+
+----------------------------------------------------------------------
+-- Player
+----------------------------------------------------------------------
+local SpeedCard = Tabs.Player:CreateSection({ Title = "Speed And Stamina", Icon = "user", Column = 1 })
+SpeedCard:AddParagraph({ Title = "Speed And Stamina", Content = "Sprinting and staying fast when tired." })
+Build(SpeedCard, {
+    { "toggle", "Always Sprint", "AlwaysSprint", false, bind = true },
+    { "toggle", "Always Full Speed", "FullSpeed", false, bind = true },
+    { "toggle", "Full Stamina Bar", "InfStamina", false, bind = true },
+    { "toggle", "Custom Walk Speed (!)", "CustomWalkspeed", false, bind = true },
+    { "slider", "Walk Speed", "Walkspeed", 16, 5, 27, 0.5 },
+})
+local SlowCard = Tabs.Player:CreateSection({ Title = "No Slowdowns", Icon = "user", Column = 2 })
+SlowCard:AddParagraph({ Title = "No Slowdowns", Content = "Clears what the game slows you down with." })
+Build(SlowCard, {
+    { "toggle", "No Stun", "NoStun", false, bind = true },
+    { "toggle", "No Debounce", "NoDebounce", false, bind = true },
+})
+SlowCard:AddParagraph({ Title = "No Cold Zone is gone", Content = "Nothing on the client ever reads the Cold attribute: it is a server flag, so clearing it here changed nothing. A switch that cannot work is worse than no switch. Anti Push on the Dribble tab is the slowdown that is actually client side." })
+local StatsCard = Tabs.Player:CreateSection({ Title = "Max Movement Stats", Icon = "user", Column = 2 })
+StatsCard:AddParagraph({ Title = "Max Movement Stats", Content = "Raises your acceleration, ball handle and lateral speed to 99 on your own client." })
+Build(StatsCard, {
+    { "toggle", "Max Movement Stats", "MaxStats", false, bind = true },
+    { "toggle", "Max Acceleration", "MaxAcceleration", true, bind = true },
+    { "toggle", "Max Ball Handle", "MaxBallHandle", true, bind = true },
+    { "toggle", "Max Lateral Speed", "MaxLateral", true, bind = true },
+})
+local PrivacyCard = Tabs.Player:CreateSection({ Title = "Privacy", Icon = "user", Column = 1 })
+PrivacyCard:AddParagraph({ Title = "Privacy", Content = "Blurs your own username everywhere it shows." })
+Build(PrivacyCard, {
+    { "toggle", "Hide Username", "HideName", false, bind = true },
+    { "toggle", "Apply To Everyone", "HideEveryone", false, bind = true },
+    { "toggle", "Remove Instead Of Blur", "HideRemove", false, bind = true },
+    { "dropdown", "Custom Text", "HideText", "Blocks", { "Blocks", "Hidden", "Player", "Anonymous", "Redacted" } },
+})
+
+----------------------------------------------------------------------
+-- Visuals
+----------------------------------------------------------------------
+local CourtCard = Tabs.Visuals:CreateSection({ Title = "Court", Icon = "eye", Column = 1 })
+CourtCard:AddParagraph({ Title = "Court", Content = "Lines and zones drawn on the floor." })
+Build(CourtCard, {
+    { "toggle", "Three Point Line", "ThreePointLine", false, bind = true },
+    { "toggle", "Dunk Zones", "DunkZones", false, bind = true },
+    { "toggle", "Auto Shot Range", "ShotRangeViz", false, bind = true },
+    { "toggle", "My Ranges", "RangeViz", false, bind = true },
+})
+local PlayersCard = Tabs.Visuals:CreateSection({ Title = "Players", Icon = "eye", Column = 2 })
+PlayersCard:AddParagraph({ Title = "Players", Content = "Names, positions and stamina over players." })
+Build(PlayersCard, {
+    { "toggle", "Players", "Esp", false, bind = true },
+    { "toggle", "Show Teammates", "EspTeam", false, bind = true },
+    { "toggle", "Show Stamina", "EspStamina", true, bind = true },
+    { "toggle", "Ball Handler Only", "EspBallOnly", false, bind = true },
+    { "slider", "Draw distance", "EspDistance", 300, 50, 600, 10 },
+    { "slider", "Text size", "EspTextSize", 13, 8, 30, 1 },
+})
+Build(Tabs.Visuals:CreateSection({ Title = "Colors", Icon = "eye", Column = 1 }), {
+    { "color", "Enemy", "ColorEnemy", Color3.fromRGB(255, 105, 105) },
+    { "color", "Teammate", "ColorTeam", Color3.fromRGB(105, 235, 135) },
+    { "color", "Ball Holder", "ColorHolder", Color3.fromRGB(255, 215, 80) },
+    { "color", "Steal Range", "StealColor", Color3.fromRGB(255, 90, 90) },
+    { "color", "Guard Range", "GuardColor", Color3.fromRGB(90, 160, 255) },
+    { "color", "Block Range", "BlockColor", Color3.fromRGB(255, 200, 70) },
+    { "color", "Shot Range And Lines", "ShotColor", Color3.fromRGB(255, 255, 255) },
+})
+local HUD = Tabs.Visuals:CreateSection({ Title = "Session HUD", Icon = "eye", Column = 2 })
 HUD:AddToggle({ Name = "Show session HUD", Default = false, Flag = "SessionHUD" })
 HUD:AddToggle({ Name = "Show performance", Default = true, Flag = "ShowPerformance" })
 HUD:AddSlider({ Name = "Refresh interval (ms)", Min = 100, Max = 1500, Default = 250, Increment = 50, Flag = "RefreshMs" })
-HUD:AddColorPicker({Name="HUD accent",Default=Library.Theme.Colors.SliderFill,Flag="HUDColor"})
-Tabs.Visuals:CreateSection({ Title = "Theme", Icon = "home", Column = 2 }):AddParagraph({
-    Title = "Hollow Hub", Content = "Muted slate controls on matte charcoal. The blue split is limited to the interlocking HB emblem.",
-})
+HUD:AddColorPicker({ Name = "HUD accent", Default = Library.Theme.Colors.SliderFill, Flag = "HUDColor" })
 
+----------------------------------------------------------------------
+-- Settings
+----------------------------------------------------------------------
 local Config = Tabs.Settings:CreateSection({ Title = "Configuration", Icon = "sliders", Column = 1 })
 Config:AddDropdown({ Name = "Profile", Options = { "Default", "Practice", "Scrim" }, Default = "Default", Flag = "ConfigProfile" })
 local ConfigStatus = Config:AddLabel("Config: Not loaded")
@@ -207,7 +449,7 @@ Menu:AddParagraph({ Title = "Search", Content = "Ctrl + K searches the hub. Clic
 Menu:AddButton({ Name = "Unload", Callback = function() Hub:Unload() end })
 local About = Tabs.Settings:CreateSubTab({ Name = "About", Icon = "shield" })
 About:CreateSection({ Title = "Practical Basketball", Icon = "home", Column = 1 })
-    :AddParagraph({ Title = "Hollow Hub / AutoGreen", Content = "Options, Toggles, State, and lifecycle are exposed through getgenv().HollowHub." })
+    :AddParagraph({ Title = "Hollow Hub", Content = "Options, Toggles, State, and lifecycle are exposed through getgenv().HollowHub. Inputs go through ReplicatedStorage.Aero.AeroRemoteServices.InputService." })
 
 local HudFrame = Instance.new("Frame")
 HudFrame.Name = "SessionHUD"
@@ -244,11 +486,11 @@ local function EngineConfig()
 end
 local function ApplyState()
     if State.Unloaded then return end
-    if Toggles.AutoShoot.Value or Toggles.AutoDunk.Value then Toggles.AutoGreen:SetValue(true,true)end
+    -- Auto Shoot presses; Auto Green owns the release, so it cannot run without it.
+    if Toggles.AutoShoot.Value then Toggles.AutoGreen:SetValue(true,true) end
     Window.ToggleKey = Options.MenuKey.Value or Enum.KeyCode.RightControl
     HudFrame.Visible = Toggles.SessionHUD.Value
-    HudStroke.Color=Options.HUDColor.Value
-    Focus:Set("Focus: " .. Options.PracticeFocus.Value)
+    HudStroke.Color = Options.HUDColor.Value
     if not Toggles.MonitorInput.Value then State.Inputs = {}; LastInput:Set("Input monitor paused") end
     if State.Engine then
         local config = EngineConfig()
@@ -256,7 +498,7 @@ local function ApplyState()
         -- SetEnabled(false) invalidates any scheduled release immediately.
         if State.Engine.Config.Enabled ~= config.Enabled then State.Engine:SetEnabled(config.Enabled) end
     end
-    if State.Features then State.Features:Refresh()end
+    if State.Features then State.Features:Refresh() end
 end
 
 function Hub:Snapshot()
@@ -392,11 +634,24 @@ Connect(UserInputService.InputBegan, function(input, processed)
 end)
 Connect(UserInputService.InputEnded, function(input) State.Inputs[input.KeyCode] = nil end)
 
-State.Features=CreateFeatures({
-    Character=Character,
-    Read=function(name)local control=Options[name]or Toggles[name];return control and control.Value end,
-    IsHolding=function()return not State.Engine or State.Engine:Status().holding end,
-    Notify=function(message)Window:Notify({Id="feature",Title="Hollow Hub",Content=message})end,
+local function ReadFlag(name)
+    local control = Options[name] or Toggles[name]
+    if not control then return nil end
+    local value = control.Value
+    local parent = Parent[name]
+    if parent and value == true then
+        local owner = Options[parent] or Toggles[parent]
+        if owner and owner.Value ~= true then return false end
+    end
+    return value
+end
+Hub.ReadFlag = ReadFlag
+
+State.Features = CreateFeatures({
+    Character = Character,
+    Read = ReadFlag,
+    IsHolding = function() return State.Engine ~= nil and State.Engine:Status().holding == true end,
+    Notify = function(message) Window:Notify({Id="feature",Title="Hollow Hub",Content=message}) end,
 })
 
 ApplyState()
@@ -434,9 +689,16 @@ Connect(RunService.Heartbeat, function(dt)
     Movement:Set(root and string.format("Speed: %.1f studs/s", root.AssemblyLinearVelocity.Magnitude) or "Movement: unavailable")
     if Toggles.MonitorInput.Value then LastInput:Set("Last key: " .. State.LastKey) end
     local status = State.Engine and State.Engine:Status()
-    if State.Features and Toggles.ShotContest.Value then
-        local info=State.Features:Status()
-        Contest:Set(string.format("Projected contest: %.0f%%",info.Contest))
+    if State.Features then
+        local info = State.Features:Status()
+        Wiring:Set(info.Remotes and ("Input remotes: ready / " .. info.Calls .. " sent")
+            or "Input remotes: not found in ReplicatedStorage")
+        if Toggles.ShotContest.Value then
+            Contest:Set(string.format("Contest: %s %.0f%%", info.Word, info.Contest))
+        else
+            Contest:Set("Contest: off")
+        end
+        if info.Error then Message:Set(tostring(info.Error)) end
     end
     local ping = status and status.ping or LocalPlayer:GetNetworkPing()
     PerformanceText:Set(Toggles.ShowPerformance.Value and string.format("%.0f fps / %.0f ms ping", State.Fps, ping * 1000) or "Performance display hidden")
@@ -451,7 +713,6 @@ Connect(RunService.Heartbeat, function(dt)
         else MeterStatus:Set("Waiting for a shot") end
         local count = 0; for _ in pairs(State.Engine.Calibration.meter) do count += 1 end
         CalibrationText:Set("Calibrated meters: " .. count)
-        if not Toggles.ShotContest.Value then Contest:Set("Last contest: " .. tostring(stats.contest or "No feedback yet"))end
     end
     HudText.Text = string.format("Hollow Hub / AutoGreen %s\n%s\n%s", status and status.enabled and "ON" or "OFF",
         Toggles.ShowPerformance.Value and string.format("%.0f fps / %.0f ms", State.Fps, ping * 1000) or "Session active", SessionStats.Value)

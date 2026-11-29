@@ -33,7 +33,7 @@ for name,control in pairs(hub.Options)do
     if control.Kind=="Slider"then expected.Values[name]=control.Max
     elseif control.Kind=="Keybind"then expected.Values[name]="F10"
     elseif control.Kind=="ColorPicker"then expected.Values[name]={R=.2,G=.4,B=.6}
-    elseif control.Kind=="Dropdown"then expected.Values[name]=control.Options[#control.Options]end
+    elseif control.Kind=="Dropdown" and name~="ConfigProfile" then expected.Values[name]=control.Options[#control.Options]end
 end
 for name in pairs(hub.Toggles)do expected.Values[name]=true end
 check("all controls accepted",function()hub:ApplyConfig(expected)end)
@@ -43,9 +43,46 @@ check("save writes a JSON file",function()
     assert(files[hub.State.ConfigDirectory.."/"..hub.Options.ConfigProfile.Value..".json"])
 end)
 check("all feature flags present",function()
-    for _,name in ipairs({"AutoShoot","AutoJelly","DribbleGlide","GatherGlide","ShotGlide","DribbleEnhancer","AutoGuard","AutoSteal","AutoBlock","AutoRebound","StaminaLock","NoColdZone"})do
+    for _,name in ipairs({"AutoShoot","AutoDunk","ShotContest","ContestLabel","ContestColors","AutoJelly",
+        "DribbleGlide","GatherGlide","ShotGlide","DribbleEnhancer","AntiPush","AntiScreen","AutoGuard","AntiAnkle",
+        "AutoHoldG","GuardSprint","CutHimOff","ReadHisMoves","PingCushion","ShowGuardCoverage",
+        "AutoSteal","OnlyWhenExposed","AutoBlock","BlockStep","ReadFakes","SwatAway","AutoRebound","BallMagnet",
+        "AutoIntercept","ReachEarly","LaneSteals","ChaseBlock","CloseOut","HoldGround","LegitLook",
+        "AlwaysSprint","FullSpeed","InfStamina","CustomWalkspeed","NoStun","NoDebounce",
+        "MaxStats","MaxAcceleration","MaxBallHandle","MaxLateral","HideName","HideEveryone","HideRemove",
+        "Esp","EspTeam","EspStamina","EspBallOnly","ThreePointLine","DunkZones","ShotRangeViz","RangeViz"})do
         assert(saved.Values[name]==true,name.." missing")
     end
+    for _,name in ipairs({"ShootRange","ShootDelay","MaxContest","MinShot","MaxShot","DunkRange","DunkOpenRange",
+        "ContestRange","GlowStrength","GuardRange","GuardDistance","DriveCushion","WaitAtLine","Prediction",
+        "SlowMoveSpeed","CreepDistance","GuardStrength","SnapDistance","CoverageSize","GuardStaminaFloor",
+        "StealRange","StealCooldown","BlockRange","BlockDelay","RimDelay","LungeSpeed","LungeLength",
+        "JumpDelay","BlockCooldown","ReboundRange","JumpEarly","MagnetRange","ReachRange","LaneRange",
+        "ChaseRange","CloseOutDistance","ReactionTime","Smoothness","Mistakes","GetCrossed","StanceDelay",
+        "JellyWindow","JellyDefender","Walkspeed","EspDistance","EspTextSize",
+        "DribbleGlideSpeed","DribbleGlideStrength","DribbleGlideTime","DribbleEnhancerAmount"})do
+        assert(type(saved.Values[name])=="number",name.." is not a saved number")
+    end
+    for _,name in ipairs({"DunkType","GuardWho","GuardMode","BlockShots","ContestStyle","ContestColorMode","HideText"})do
+        assert(type(saved.Values[name])=="string",name.." is not a saved choice")
+    end
+    for _,name in ipairs({"ColorEnemy","ColorTeam","ColorHolder","StealColor","GuardColor","BlockColor","ShotColor","ContestLabelColor"})do
+        assert(type(saved.Values[name])=="table",name.." is not a saved colour")
+    end
+end)
+check("every master toggle has a serialized keybind",function()
+    local binds=0
+    for name,control in pairs(hub.Options)do
+        if control.Kind=="Keybind"then binds+=1;assert(saved.Values[name]~=nil,name.." was not saved")end
+    end
+    assert(binds>=30,"only "..binds.." keybinds")
+end)
+check("a child flag is gated by its parent",function()
+    hub.Toggles.AutoSteal:SetValue(false)
+    hub.Toggles.OnlyWhenExposed:SetValue(true)
+    assert(hub.ReadFlag("OnlyWhenExposed")==false,"a child acted with its parent off")
+    hub.Toggles.AutoSteal:SetValue(true)
+    assert(hub.ReadFlag("OnlyWhenExposed")==true,"the parent did not release the child")
 end)
 check("load restores every serialized control",function()
     local profile=hub.Options.ConfigProfile.Value
@@ -59,7 +96,15 @@ check("load restores every serialized control",function()
         else assert(got==value,name.." did not round-trip")end
     end
 end)
-check("features do not send actions while fixture idle",function()assert(hub.State.Features:Status().Calls==0)end)
+check("features send nothing with no game around them",function()
+    local status=hub.State.Features:Status()
+    assert(status.Calls==0,"sent "..status.Calls.." inputs against an empty fixture")
+    assert(status.Error==nil,tostring(status.Error))
+end)
+check("the core reports the wiring it could not find",function()
+    local status=hub.State.Features:Status()
+    assert(type(status.Remotes)=="boolean" and type(status.Aero)=="boolean")
+end)
 hub:Unload()
 for _,event in ipairs(events)do event:Destroy()end
 local passed=0;for _,r in ipairs(results)do if r.Passed then passed+=1 end end
